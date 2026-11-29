@@ -169,6 +169,22 @@ Read-only inspection *across* the PRD corpus — terminology drift, persona alig
 npx skills add dsmontoya/agent-tools@prd-audit
 ```
 
+#### [prd-journeys](./skills/prd-journeys)
+
+Decides which PRD capabilities deserve end-to-end test coverage. Extracts every capability section with the priority the PRD already assigned it and the rules it states, then classifies each as carrying a journey, carrying none, or awaiting an interface — writing a `journeys.yaml` the engineering repository consumes. The classification is authored, never inferred, and re-running preserves it. Read-only over the corpus; never edits a PRD.
+
+**Use when:**
+
+- You need to know which capabilities a browser suite must prove
+- A capability just shipped and may now owe a test
+- A capability recorded as awaiting an interface has got one
+
+**Install:**
+
+```bash
+npx skills add dsmontoya/agent-tools@prd-journeys
+```
+
 #### [prd-archive](./skills/prd-archive)
 
 Closes a fully-applied proposal by moving its folder to `<root>/changes/archive/<YYYY-MM-DD>-<slug>/`. Auto-runs `prd-verify` as a pre-flight check; CRITICAL findings (unchecked tasks, broken cross-refs, missing required sections) block by default. Use `--abandon` for intentional abandonment.

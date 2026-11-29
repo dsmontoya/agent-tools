@@ -36,6 +36,7 @@ The full design rationale lives in [`SKILL_DESIGN.md`](./SKILL_DESIGN.md) — re
 | `prd-audit` | Read-only inspection *across* PRDs — terminology drift, persona alignment, capability overlap, broken cross-references. |
 | `prd-archive` | Close a fully-applied proposal. Auto-runs `prd-verify` as a pre-flight; CRITICAL findings block by default (`--abandon` to override). |
 | `prd-convert` | Bring an existing legacy PRD into template-shaped form. Produces a normal proposal — standard lifecycle applies. |
+| `prd-journeys` | Decide which capabilities deserve end-to-end coverage. Extracts capability sections with their priority, classifies each as carrying a journey, none, or awaiting an interface, and writes `journeys.yaml`. Read-only over the corpus. |
 
 ## Routing on Vague Intent
 
@@ -49,6 +50,11 @@ When the user's request is generic ("let's work on a PRD", "I need to update som
    - "Think through" → `prd-explore`
    - "Capture / new / update" → `prd-propose`
    - "Check" → `prd-verify` (single) or `prd-audit` (corpus)
+   - "Test / cover / what should we test" → `prd-journeys`
+
+Intent about **testing** routes to `prd-journeys` regardless of the state
+above: it asks what a browser must prove about the corpus, which is a question
+about the product rather than about a proposal's progress.
 
 Never silently pick an action that writes. Confirm intent before any artifact is touched.
 

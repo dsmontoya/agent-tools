@@ -1,0 +1,451 @@
+#!/usr/bin/env tsx
+// list-journeys.ts
+//
+// Extracts the numbered capability sections of a PRD corpus into the shape a
+// test-coverage decision needs: where the capability is written, what it is
+// called, the priority the PRD already assigned it, and the behavioral rules
+// it states.
+//
+// It decides nothing. Whether a capability carries a journey is authored by a
+// person — a guessed classification is wrong in exactly the cases that matter,
+// and a list nobody trusts gets regenerated rather than read. `--merge` is
+// what makes the authored half durable: re-running against an existing file
+// refreshes what the corpus says and keeps every classification already made.
+//
+// Which headings are capabilities comes from the bundle, not from a guess:
+// `config.yaml` maps the `capability` role to a section header, and the
+// numbered headings nested under it are the capabilities. Without a bundle —
+// a legacy corpus, a missing config — it falls back to every numbered heading
+// and says which mode it ran in, because the corpus least likely to have a
+// bundle is the one most likely to have never been triaged.
+//
+// `<root>/changes/` is skipped — that's proposal scaffolding, not corpus, the
+// same exclusion `list-corpus.ts` makes.
+//
+// Usage:
+//   npx tsx list-journeys.ts <corpus-root> [bundle-dir] [--format json|yaml] [--merge <file>]
+//
+// Output (data):
+//   { root, mode, capabilities: [ { source, section, title, heading_level, line,
+//                             priority, candidate_scenarios, journey, reason } ],
+//     removed: [ { source, section, title, journey } ] }
+//
+// Errors:
+//   missing_root   — corpus-root does not exist
+//   bundle_invalid — the bundle directory holds no readable config
+//   usage          — arguments missing or malformed
+//   merge_invalid  — the file passed to --merge could not be read as YAML
+
+import { resolve, join, relative, sep, posix } from "node:path";
+import { readdirSync } from "node:fs";
+import yaml from "js-yaml";
+import { emit, failWith, isMain } from "./lib/cli.ts";
+import { dirExists, fileExists, readTextFile } from "./lib/fs.ts";
+import { loadBundleConfig } from "./lib/bundle.ts";
+import { extractHeadings } from "./lib/markdown.ts";
+
+/** A heading like `6.2.1 Card Discovery` — the number is the stable key. */
+const NUMBERED_HEADING = /^(\d+(?:\.\d+)+)\.?\s+(.+)$/;
+const PRIORITY_LINE = /^\*\*Priority:?\*\*:?\s*(.+?)\s*$/;
+const RULES_LINE = /^\*\*Rules:?\*\*:?\s*$/;
+const BULLET = /^[-*]\s+(.+?)\s*$/;
+const BOLD_BLOCK = /^\*\*[^*]+\*\*:?/;
+
+export type Classification = "journey" | "none" | "pending" | "undecided";
+
+export interface JourneyCandidate {
+  source: string;
+  section: string;
+  title: string;
+  heading_level: number;
+  line: number;
+  /** As the PRD states it, lower-cased; null where the section states none. */
+  priority: string | null;
+  /**
+   * The PRD's own sentences about observable behavior.
+   *
+   * Candidates, not scenarios: a rules bullet is often a constraint
+   * ("quantity cannot exceed available stock") where a journey is a path.
+   */
+  candidate_scenarios: string[];
+  journey: Classification;
+  /** Why `none`, or the surface whose arrival ends a `pending`. */
+  reason: string | null;
+}
+
+/** A capability a merged file still carries that the corpus no longer holds. */
+export interface RemovedCandidate {
+  source: string;
+  section: string;
+  title: string;
+  journey: Classification;
+}
+
+export interface ListJourneysOptions {
+  corpusRoot: string;
+  /** The template bundle, which declares which section holds capabilities. */
+  bundleDir?: string;
+  /** An existing artifact whose classifications should survive. */
+  mergeFile?: string;
+}
+
+/**
+ * How capabilities were located.
+ *
+ * `bundle` means the `capability` role resolved and only sections under it
+ * were read. `numbered` means every numbered heading was taken, which is the
+ * honest fallback and also a noisier one — a reader should know which it got.
+ */
+export type ExtractionMode = "bundle" | "numbered";
+
+export interface ListJourneysResult {
+  root: string;
+  mode: ExtractionMode;
+  capabilities: JourneyCandidate[];
+  removed: RemovedCandidate[];
+}
+
+const keyOf = (source: string, section: string): string => `${source}#${section}`;
+
+export function listJourneys(opts: ListJourneysOptions): ListJourneysResult {
+  if (!dirExists(opts.corpusRoot)) {
+    throw Object.assign(new Error(`Corpus root does not exist: ${opts.corpusRoot}`), {
+      code: "missing_root",
+    });
+  }
+
+  const capabilityHeader = opts.bundleDir ? capabilityRole(opts.bundleDir) : undefined;
+  const mode: ExtractionMode = capabilityHeader ? "bundle" : "numbered";
+
+  const authored = opts.mergeFile ? readAuthored(opts.mergeFile) : new Map();
+  const capabilities: JourneyCandidate[] = [];
+
+  for (const relPath of walkMarkdown(opts.corpusRoot)) {
+    const content = readTextFile(join(opts.corpusRoot, relPath));
+    for (const capability of sectionsIn(content, relPath, capabilityHeader)) {
+      // Keyed on source and section rather than title: a reworded title is
+      // the same capability, and treating it as a new one would quietly
+      // discard the decision somebody made about it.
+      const prior = authored.get(keyOf(capability.source, capability.section));
+      if (prior) {
+        capability.journey = prior.journey;
+        capability.reason = prior.reason;
+      }
+      capabilities.push(capability);
+    }
+  }
+
+  capabilities.sort(
+    (a, b) => a.source.localeCompare(b.source) || compareSections(a.section, b.section),
+  );
+
+  // Reported rather than dropped: a section that was renumbered and one that
+  // was deleted look identical from here, and only a person can tell them
+  // apart.
+  const present = new Set(capabilities.map((c) => keyOf(c.source, c.section)));
+  const removed: RemovedCandidate[] = [];
+  for (const [key, prior] of authored) {
+    if (!present.has(key)) {
+      removed.push({
+        source: prior.source,
+        section: prior.section,
+        title: prior.title,
+        journey: prior.journey,
+      });
+    }
+  }
+
+  return { root: opts.corpusRoot, mode, capabilities, removed };
+}
+
+/**
+ * The section header the bundle maps the `capability` role to.
+ *
+ * Undefined where the bundle declares no role — the caller then falls back to
+ * every numbered heading rather than returning nothing.
+ */
+export function capabilityRole(bundleDir: string): string | undefined {
+  const load = loadBundleConfig(bundleDir);
+  if (!load.config) {
+    throw Object.assign(new Error(load.parse_error ?? "Bundle config could not be loaded."), {
+      code: "bundle_invalid",
+    });
+  }
+  for (const decl of Object.values(load.config.artifacts ?? {})) {
+    const role = (decl as { roles?: { capability?: string } }).roles?.capability;
+    if (role) return role;
+  }
+  return undefined;
+}
+
+/**
+ * Heading text against a role declaration, tolerant of the numbering.
+ *
+ * A bundle may declare the role with or without its leading number, and a
+ * corpus may have renumbered since. Comparing the title half as well as the
+ * whole keeps both working.
+ */
+export function sameHeading(headingText: string, role: string): boolean {
+  const strip = (s: string) => s.replace(/^\d+(?:\.\d+)*\.?\s*/, "").trim().toLowerCase();
+  const a = headingText.trim().toLowerCase();
+  const b = role.trim().toLowerCase();
+  return a === b || strip(a) === strip(b);
+}
+
+/** Numeric, so 6.2.10 sorts after 6.2.9 rather than before it. */
+export function compareSections(a: string, b: string): number {
+  const left = a.split(".").map(Number);
+  const right = b.split(".").map(Number);
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    const diff = (left[i] ?? 0) - (right[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+export function sectionsIn(
+  content: string,
+  source: string,
+  capabilityHeader?: string,
+): JourneyCandidate[] {
+  const lines = content.split(/\r?\n/);
+  const headings = extractHeadings(content);
+  const out: JourneyCandidate[] = [];
+
+  // The window the capability role opens: from its heading to the next
+  // heading at or above its level. Everything numbered inside it is a
+  // capability; everything outside is context, however numbered it is.
+  let from = 0;
+  let to = headings.length;
+  if (capabilityHeader) {
+    const rootIndex = headings.findIndex((h) => sameHeading(h.text, capabilityHeader));
+    if (rootIndex === -1) return out;
+    from = rootIndex + 1;
+    to = headings.length;
+    for (let j = from; j < headings.length; j++) {
+      if (headings[j]!.level <= headings[rootIndex]!.level) {
+        to = j;
+        break;
+      }
+    }
+  }
+
+  for (let i = from; i < to; i++) {
+    const heading = headings[i]!;
+    const m = NUMBERED_HEADING.exec(heading.text);
+    if (!m) continue;
+
+    // Two boundaries, and conflating them was a real bug: a capability area
+    // read its children's `**Priority:**` as its own and so never looked like
+    // a grouping row.
+    //
+    //   ownEnd  — the next heading of ANY level. A section's own prose, which
+    //             is what the markers must be read from.
+    //   spanEnd — the next heading at or above this level. The section plus
+    //             everything nested under it, which is where children live.
+    const ownEnd = i + 1 < headings.length ? headings[i + 1]!.line - 1 : lines.length;
+    let spanEnd = lines.length;
+    for (let j = i + 1; j < headings.length; j++) {
+      if (headings[j]!.level <= heading.level) {
+        spanEnd = headings[j]!.line - 1;
+        break;
+      }
+    }
+    const body = lines.slice(heading.line, ownEnd);
+    const priority = priorityIn(body);
+    const candidates = rulesIn(body);
+
+    // A pure grouping row — "6.1 Seller Capabilities" with capabilities
+    // nested under it — is not itself a capability. It is dropped only when
+    // it states nothing of its own, because a corpus that numbers sub-points
+    // under a real capability would otherwise lose the capability.
+    const hasNumberedChildren = headings
+      .slice(i + 1)
+      .some((h) => h.line <= spanEnd && h.level > heading.level && NUMBERED_HEADING.test(h.text));
+    if (hasNumberedChildren && priority === null && candidates.length === 0) continue;
+
+    out.push({
+      source,
+      section: m[1]!,
+      title: m[2]!.trim(),
+      heading_level: heading.level,
+      line: heading.line,
+      priority,
+      candidate_scenarios: candidates,
+      journey: "undecided",
+      reason: null,
+    });
+  }
+  return out;
+}
+
+export function priorityIn(body: string[]): string | null {
+  for (const line of body) {
+    const m = PRIORITY_LINE.exec(line.trim());
+    if (m) return m[1]!.toLowerCase();
+  }
+  return null;
+}
+
+export function rulesIn(body: string[]): string[] {
+  const rules: string[] = [];
+  let inRules = false;
+  for (const raw of body) {
+    const line = raw.trim();
+    if (RULES_LINE.test(line)) {
+      inRules = true;
+      continue;
+    }
+    if (!inRules) continue;
+    if (line === "") continue;
+    // Any other bold block ends the list — `**Priority:**` commonly follows it.
+    if (BOLD_BLOCK.test(line)) break;
+    const bullet = BULLET.exec(line);
+    if (!bullet) break;
+    rules.push(bullet[1]!);
+  }
+  return rules;
+}
+
+interface AuthoredEntry {
+  source: string;
+  section: string;
+  title: string;
+  journey: Classification;
+  reason: string | null;
+}
+
+const CLASSIFICATIONS: Classification[] = ["journey", "none", "pending", "undecided"];
+
+export function readAuthored(path: string): Map<string, AuthoredEntry> {
+  const authored = new Map<string, AuthoredEntry>();
+  if (!fileExists(path)) return authored;
+
+  let parsed: unknown;
+  try {
+    parsed = yaml.load(readTextFile(path));
+  } catch (e) {
+    throw Object.assign(new Error(`Could not read ${path} as YAML: ${(e as Error).message}`), {
+      code: "merge_invalid",
+    });
+  }
+
+  const capabilities = (parsed as { capabilities?: unknown })?.capabilities;
+  if (!Array.isArray(capabilities)) return authored;
+
+  for (const entry of capabilities as Record<string, unknown>[]) {
+    const source = typeof entry.source === "string" ? entry.source : undefined;
+    const section = typeof entry.section === "string" ? entry.section : undefined;
+    if (!source || !section) continue;
+    const journey = CLASSIFICATIONS.includes(entry.journey as Classification)
+      ? (entry.journey as Classification)
+      : "undecided";
+    authored.set(keyOf(source, section), {
+      source,
+      section,
+      title: typeof entry.title === "string" ? entry.title : "",
+      journey,
+      reason: typeof entry.reason === "string" ? entry.reason : null,
+    });
+  }
+  return authored;
+}
+
+export function toYaml(result: ListJourneysResult): string {
+  const header = [
+    "# Journey candidates, extracted from the PRD corpus by list-journeys.ts.",
+    "#",
+    "# `journey` is authored, never extracted: journey | none | pending | undecided.",
+    "# A `pending` must name, in `reason`, the surface whose arrival ends it.",
+    "# `priority` is carried from the PRD and ranks what carries NO journey —",
+    "# the declared set itself is flat.",
+    "#",
+    "# Re-run with --merge <this file> to refresh the corpus half without",
+    "# discarding a classification.",
+    "",
+  ].join("\n");
+  return header + yaml.dump(result, { lineWidth: 100, noRefs: true });
+}
+
+export interface ParsedArgs {
+  corpusRoot?: string;
+  bundleDir?: string;
+  format: "json" | "yaml";
+  mergeFile?: string;
+}
+
+export function parseArgs(argv: string[]): ParsedArgs {
+  const args: ParsedArgs = { format: "json" };
+  const rest = argv.slice(2);
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]!;
+    if (arg === "--format") {
+      const value = rest[++i];
+      if (value !== "json" && value !== "yaml") {
+        throw Object.assign(new Error("--format takes json or yaml"), { code: "usage" });
+      }
+      args.format = value;
+    } else if (arg === "--merge") {
+      const value = rest[++i];
+      if (!value) throw Object.assign(new Error("--merge takes a file path"), { code: "usage" });
+      args.mergeFile = value;
+    } else if (!args.corpusRoot) {
+      args.corpusRoot = arg;
+    } else if (!args.bundleDir) {
+      args.bundleDir = arg;
+    } else {
+      throw Object.assign(new Error(`Unexpected argument: ${arg}`), { code: "usage" });
+    }
+  }
+  return args;
+}
+
+function walkMarkdown(root: string, prefix = ""): string[] {
+  const out: string[] = [];
+  const dirPath = join(root, prefix);
+  if (!dirExists(dirPath)) return out;
+  for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+    if (entry.name === "changes") continue; // proposal scaffolding lives here
+    const rel = posix.join(prefix.split(sep).join("/"), entry.name);
+    const abs = join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...walkMarkdown(root, relative(root, abs)));
+    } else if (entry.isFile() && entry.name.endsWith(".md")) {
+      out.push(rel);
+    }
+  }
+  return out.sort();
+}
+
+function main(argv: string[]): void {
+  let args: ParsedArgs;
+  try {
+    args = parseArgs(argv);
+  } catch (e) {
+    const err = e as Error & { code?: string };
+    failWith(err.code ?? "usage", err.message);
+  }
+  if (!args.corpusRoot) {
+    failWith(
+      "usage",
+      "Usage: list-journeys.ts <corpus-root> [bundle-dir] [--format json|yaml] [--merge <file>]",
+    );
+  }
+  try {
+    const result = listJourneys({
+      corpusRoot: resolve(args.corpusRoot),
+      bundleDir: args.bundleDir ? resolve(args.bundleDir) : undefined,
+      mergeFile: args.mergeFile ? resolve(args.mergeFile) : undefined,
+    });
+    if (args.format === "yaml") {
+      process.stdout.write(toYaml(result));
+      process.exit(0);
+    }
+    emit(result);
+  } catch (e) {
+    const err = e as Error & { code?: string };
+    failWith(err.code ?? "unknown", err.message);
+  }
+}
+
+if (isMain(import.meta.url)) main(process.argv);
