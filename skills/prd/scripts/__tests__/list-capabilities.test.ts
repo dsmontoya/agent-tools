@@ -2,15 +2,17 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import yaml from "js-yaml";
 import { join } from "node:path";
 import {
-  listJourneys,
+  listCapabilities,
   sectionsIn,
   priorityIn,
   rulesIn,
   sameHeading,
   compareSections,
+  sourceRef,
+  splitRef,
   toYaml,
   parseArgs,
-} from "../list-journeys.ts";
+} from "../list-capabilities.ts";
 import { makeTempRoot, cleanupTempRoot, writeFixtureFile } from "./helpers.ts";
 
 const BUNDLE = [
@@ -77,13 +79,13 @@ Who may do what.
 **Priority:** high
 `;
 
-describe("listJourneys", () => {
+describe("listCapabilities", () => {
   let root: string;
   let bundle: string;
 
   beforeEach(() => {
-    root = makeTempRoot("journeys-corpus-");
-    bundle = makeTempRoot("journeys-bundle-");
+    root = makeTempRoot("capabilities-corpus-");
+    bundle = makeTempRoot("capabilities-bundle-");
     writeFixtureFile(bundle, "config.yaml", BUNDLE);
     writeFixtureFile(root, "marketplace.md", MARKETPLACE);
     writeFixtureFile(root, "accounts.md", ACCOUNTS);
@@ -94,54 +96,68 @@ describe("listJourneys", () => {
   });
 
   it("throws when the corpus root does not exist", () => {
-    expect(() => listJourneys({ corpusRoot: join(root, "nope") })).toThrowError(/does not exist/i);
+    expect(() => listCapabilities({ corpusRoot: join(root, "nope") })).toThrowError(
+      /does not exist/i,
+    );
   });
 
   it("extracts only the sections under the capability role", () => {
-    const result = listJourneys({ corpusRoot: root, bundleDir: bundle });
+    const result = listCapabilities({ corpusRoot: root, bundleDir: bundle });
 
     expect(result.mode).toBe("bundle");
-    expect(result.capabilities.map((c) => `${c.source} ${c.section}`)).toEqual([
-      "accounts.md 6.2",
-      "marketplace.md 6.1.1",
-      "marketplace.md 6.1.10",
+    expect(result.capabilities.map((c) => c.source)).toEqual([
+      "accounts.md#6.2",
+      "marketplace.md#6.1.1",
+      "marketplace.md#6.1.10",
     ]);
   });
 
-  it("carries the source, title, level and line of each capability", () => {
-    const [, discovery] = listJourneys({ corpusRoot: root, bundleDir: bundle }).capabilities;
-    expect(discovery).toMatchObject({
-      source: "marketplace.md",
-      section: "6.1.1",
+  it("identifies a capability by one composite source, not a pair", () => {
+    const [, discovery] = listCapabilities({ corpusRoot: root, bundleDir: bundle }).capabilities;
+    expect(discovery).toEqual({
+      source: "marketplace.md#6.1.1",
       title: "Card Discovery",
-      heading_level: 4,
+      priority: "high",
+      candidate_scenarios: [
+        "A search returns matching Cards",
+        "A term under three characters does not search",
+      ],
     });
-    expect(discovery!.line).toBeGreaterThan(0);
+  });
+
+  it("records no verdict anywhere — the journey file states that", () => {
+    const result = listCapabilities({ corpusRoot: root, bundleDir: bundle });
+    for (const capability of result.capabilities) {
+      expect(capability).not.toHaveProperty("journey");
+      expect(capability).not.toHaveProperty("needs_journey");
+      expect(capability).not.toHaveProperty("reason");
+    }
   });
 
   it("falls back to every numbered heading with no bundle, and says so", () => {
-    const result = listJourneys({ corpusRoot: root });
+    const result = listCapabilities({ corpusRoot: root });
     expect(result.mode).toBe("numbered");
-    // Context sections are numbered too — which is exactly why the fallback
-    // is noisier, and why the mode is reported.
-    expect(result.capabilities.map((c) => c.section)).toContain("1.1");
+    // Context sections are numbered too — which is exactly why the fallback is
+    // noisier, and why the mode is reported.
+    expect(result.capabilities.map((c) => c.source)).toContain("marketplace.md#1.1");
   });
 
   it("returns nothing for a file whose capability section is absent", () => {
-    expect(sectionsIn("## 2. Overview\n\n### 2.1 Thing\n", "x.md", "6. Product Capabilities"))
-      .toEqual([]);
+    expect(
+      sectionsIn("## 2. Overview\n\n### 2.1 Thing\n", "x.md", "6. Product Capabilities"),
+    ).toEqual([]);
   });
 
   it("skips the changes directory", () => {
     writeFixtureFile(root, "changes/draft/intent.md", MARKETPLACE);
-    const result = listJourneys({ corpusRoot: root, bundleDir: bundle });
+    const result = listCapabilities({ corpusRoot: root, bundleDir: bundle });
     expect(result.capabilities.some((c) => c.source.startsWith("changes/"))).toBe(false);
   });
 
   it("orders sections numerically, not as strings", () => {
-    const sections = listJourneys({ corpusRoot: root, bundleDir: bundle }).capabilities
-      .filter((c) => c.source === "marketplace.md")
-      .map((c) => c.section);
+    const sections = listCapabilities({ corpusRoot: root, bundleDir: bundle })
+      .capabilities.filter((c) => c.source.startsWith("marketplace.md"))
+      .map((c) => splitRef(c.source).section);
     expect(sections).toEqual(["6.1.1", "6.1.10"]);
   });
 });
@@ -179,12 +195,12 @@ describe("candidate scenarios", () => {
   });
 });
 
-describe("classification", () => {
+describe("removal detection", () => {
   let root: string;
   let bundle: string;
   beforeEach(() => {
-    root = makeTempRoot("journeys-corpus-");
-    bundle = makeTempRoot("journeys-bundle-");
+    root = makeTempRoot("capabilities-corpus-");
+    bundle = makeTempRoot("capabilities-bundle-");
     writeFixtureFile(bundle, "config.yaml", BUNDLE);
     writeFixtureFile(root, "marketplace.md", MARKETPLACE);
   });
@@ -193,99 +209,55 @@ describe("classification", () => {
     cleanupTempRoot(bundle);
   });
 
-  it("starts every capability undecided", () => {
-    const result = listJourneys({ corpusRoot: root, bundleDir: bundle });
-    expect(result.capabilities.every((c) => c.journey === "undecided")).toBe(true);
-  });
-
-  it("preserves an authored classification on merge", () => {
-    const authored = join(root, "..", "journeys.yaml");
-    writeFixtureFile(
-      root,
-      "../journeys.yaml",
-      yaml.dump({
-        capabilities: [
-          {
-            source: "marketplace.md",
-            section: "6.1.1",
-            title: "Card Discovery",
-            journey: "journey",
-            reason: null,
-          },
-          {
-            source: "marketplace.md",
-            section: "6.1.10",
-            title: "Wishlist",
-            journey: "pending",
-            reason: "ends when the wishlist page ships",
-          },
-        ],
-      }),
-    );
-
-    const result = listJourneys({ corpusRoot: root, bundleDir: bundle, mergeFile: authored });
-    const bySection = Object.fromEntries(result.capabilities.map((c) => [c.section, c]));
-
-    expect(bySection["6.1.1"]!.journey).toBe("journey");
-    expect(bySection["6.1.10"]!.journey).toBe("pending");
-    expect(bySection["6.1.10"]!.reason).toBe("ends when the wishlist page ships");
-  });
-
-  it("brings a capability the file does not carry in as undecided", () => {
-    const authored = join(root, "..", "partial.yaml");
-    writeFixtureFile(
-      root,
-      "../partial.yaml",
-      yaml.dump({
-        capabilities: [
-          { source: "marketplace.md", section: "6.1.1", title: "Card Discovery", journey: "none" },
-        ],
-      }),
-    );
-
-    const result = listJourneys({ corpusRoot: root, bundleDir: bundle, mergeFile: authored });
-    const wishlist = result.capabilities.find((c) => c.section === "6.1.10");
-    expect(wishlist!.journey).toBe("undecided");
-  });
-
   it("reports a capability the corpus no longer holds rather than dropping it", () => {
-    const authored = join(root, "..", "stale.yaml");
+    const prior = join(root, "..", "stale.yaml");
     writeFixtureFile(
       root,
       "../stale.yaml",
       yaml.dump({
-        capabilities: [
-          { source: "marketplace.md", section: "6.9.9", title: "Removed", journey: "journey" },
-        ],
+        capabilities: [{ source: "marketplace.md#6.9.9", title: "Removed" }],
       }),
     );
 
-    const result = listJourneys({ corpusRoot: root, bundleDir: bundle, mergeFile: authored });
-    expect(result.removed).toEqual([
-      { source: "marketplace.md", section: "6.9.9", title: "Removed", journey: "journey" },
-    ]);
+    const result = listCapabilities({ corpusRoot: root, bundleDir: bundle, mergeFile: prior });
+    expect(result.removed).toEqual([{ source: "marketplace.md#6.9.9", title: "Removed" }]);
   });
 
-  it("ignores an unknown classification rather than trusting it", () => {
-    const authored = join(root, "..", "bogus.yaml");
+  it("reads a legacy source/section pair so its removals still surface", () => {
+    const prior = join(root, "..", "legacy.yaml");
     writeFixtureFile(
       root,
-      "../bogus.yaml",
+      "../legacy.yaml",
       yaml.dump({
-        capabilities: [{ source: "marketplace.md", section: "6.1.1", journey: "definitely" }],
+        capabilities: [{ source: "marketplace.md", section: "6.9.9", title: "Removed" }],
       }),
     );
 
-    const result = listJourneys({ corpusRoot: root, bundleDir: bundle, mergeFile: authored });
-    expect(result.capabilities.find((c) => c.section === "6.1.1")!.journey).toBe("undecided");
+    const result = listCapabilities({ corpusRoot: root, bundleDir: bundle, mergeFile: prior });
+    expect(result.removed).toEqual([{ source: "marketplace.md#6.9.9", title: "Removed" }]);
+  });
+
+  it("reports nothing removed when the corpus still holds everything", () => {
+    const prior = join(root, "..", "current.yaml");
+    writeFixtureFile(
+      root,
+      "../current.yaml",
+      yaml.dump({
+        capabilities: [{ source: "marketplace.md#6.1.1", title: "Card Discovery" }],
+      }),
+    );
+
+    expect(
+      listCapabilities({ corpusRoot: root, bundleDir: bundle, mergeFile: prior }).removed,
+    ).toEqual([]);
   });
 
   it("rejects a merge file that is not YAML", () => {
     const broken = join(root, "..", "broken.yaml");
     writeFixtureFile(root, "../broken.yaml", "capabilities: [\n  unclosed");
-    expect(() => listJourneys({ corpusRoot: root, bundleDir: bundle, mergeFile: broken })).toThrow(
-      /YAML/i,
-    );
+    expect(() =>
+      listCapabilities({ corpusRoot: root, bundleDir: bundle, mergeFile: broken }),
+    ).toThrow(/YAML/i);
   });
 });
 
@@ -293,8 +265,8 @@ describe("output", () => {
   let root: string;
   let bundle: string;
   beforeEach(() => {
-    root = makeTempRoot("journeys-corpus-");
-    bundle = makeTempRoot("journeys-bundle-");
+    root = makeTempRoot("capabilities-corpus-");
+    bundle = makeTempRoot("capabilities-bundle-");
     writeFixtureFile(bundle, "config.yaml", BUNDLE);
     writeFixtureFile(root, "marketplace.md", MARKETPLACE);
   });
@@ -303,14 +275,30 @@ describe("output", () => {
     cleanupTempRoot(bundle);
   });
 
-  it("emits YAML that parses back to the same data", () => {
-    const result = listJourneys({ corpusRoot: root, bundleDir: bundle });
-    expect(yaml.load(toYaml(result))).toEqual(JSON.parse(JSON.stringify(result)));
+  it("commits only source and title, keeping the rest on stdout", () => {
+    const parsed = yaml.load(toYaml(listCapabilities({ corpusRoot: root, bundleDir: bundle })));
+    const rows = (parsed as { capabilities: Record<string, unknown>[] }).capabilities;
+    for (const row of rows) {
+      expect(Object.keys(row).sort()).toEqual(["source", "title"]);
+    }
   });
 
-  it("carries a header explaining that the classification is authored", () => {
-    expect(toYaml(listJourneys({ corpusRoot: root, bundleDir: bundle }))).toMatch(
-      /`journey` is authored, never extracted/,
+  it("omits the extraction mode from the committed file", () => {
+    const parsed = yaml.load(toYaml(listCapabilities({ corpusRoot: root, bundleDir: bundle })));
+    expect(parsed).not.toHaveProperty("mode");
+  });
+
+  it("quotes a source so its # is not read as a comment", () => {
+    const emitted = toYaml(listCapabilities({ corpusRoot: root, bundleDir: bundle }));
+    expect(emitted).toContain('"marketplace.md#6.1.1"');
+    expect(yaml.load(emitted)).toMatchObject({
+      capabilities: [{ source: "marketplace.md#6.1.1" }, { source: "marketplace.md#6.1.10" }],
+    });
+  });
+
+  it("says the file is a snapshot rather than a decision", () => {
+    expect(toYaml(listCapabilities({ corpusRoot: root, bundleDir: bundle }))).toMatch(
+      /snapshot, not a decision/,
     );
   });
 });
@@ -324,6 +312,18 @@ describe("helpers", () => {
 
   it("sorts sections numerically", () => {
     expect(["6.2.10", "6.2.9", "6.1"].sort(compareSections)).toEqual(["6.1", "6.2.9", "6.2.10"]);
+  });
+
+  it("round-trips a composite ref", () => {
+    expect(sourceRef("marketplace.md", "6.2.1")).toBe("marketplace.md#6.2.1");
+    expect(splitRef("marketplace.md#6.2.1")).toEqual({
+      file: "marketplace.md",
+      section: "6.2.1",
+    });
+  });
+
+  it("splits on the last hash, so a hash in a filename survives", () => {
+    expect(splitRef("a#b.md#6.1")).toEqual({ file: "a#b.md", section: "6.1" });
   });
 
   it("parses the argument forms", () => {
