@@ -36,7 +36,8 @@ The full design rationale lives in [`SKILL_DESIGN.md`](./SKILL_DESIGN.md) — re
 | `prd-audit` | Read-only inspection *across* PRDs — terminology drift, persona alignment, capability overlap, broken cross-references. |
 | `prd-archive` | Close a fully-applied proposal. Auto-runs `prd-verify` as a pre-flight; CRITICAL findings block by default (`--abandon` to override). |
 | `prd-convert` | Bring an existing legacy PRD into template-shaped form. Produces a normal proposal — standard lifecycle applies. |
-| `prd-journeys` | Decide which capabilities deserve end-to-end coverage. Extracts capability sections with their priority, classifies each as carrying a journey, none, or awaiting an interface, and writes `journeys.yaml`. Read-only over the corpus. |
+| `prd-capabilities` | Extract the corpus's capability sections into a snapshot — one row per capability, carrying where it is written and what it is called. Decides nothing; writes `capabilities.yaml`. Read-only over the corpus. |
+| `prd-journeys` | Decide what an end-to-end suite must prove and write it as journeys — ordered paths a user walks, each covering the capabilities it exercises. Writes `journeys.yaml`. Read-only over the corpus. |
 
 ## Routing on Vague Intent
 
@@ -51,10 +52,14 @@ When the user's request is generic ("let's work on a PRD", "I need to update som
    - "Capture / new / update" → `prd-propose`
    - "Check" → `prd-verify` (single) or `prd-audit` (corpus)
    - "Test / cover / what should we test" → `prd-journeys`
+   - "What capabilities exist / snapshot the corpus" → `prd-capabilities`
 
 Intent about **testing** routes to `prd-journeys` regardless of the state
 above: it asks what a browser must prove about the corpus, which is a question
-about the product rather than about a proposal's progress.
+about the product rather than about a proposal's progress. `prd-journeys`
+reads the snapshot `prd-capabilities` writes, so run that first when the corpus
+has changed — it is the only skill in the family that records the
+journey judgment, and the snapshot records none.
 
 Never silently pick an action that writes. Confirm intent before any artifact is touched.
 

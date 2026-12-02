@@ -1,34 +1,48 @@
 #!/usr/bin/env tsx
-// list-journeys.ts
+// list-capabilities.ts
 //
-// Extracts the numbered capability sections of a PRD corpus into the shape a
-// test-coverage decision needs: where the capability is written, what it is
-// called, the priority the PRD already assigned it, and the behavioral rules
-// it states.
+// Extracts the numbered capability sections of a PRD corpus into a snapshot an
+// end-to-end suite can be checked against: where each capability is written and
+// what it is called.
 //
-// It decides nothing. Whether a capability carries a journey is authored by a
-// person — a guessed classification is wrong in exactly the cases that matter,
-// and a list nobody trusts gets regenerated rather than read. `--merge` is
-// what makes the authored half durable: re-running against an existing file
-// refreshes what the corpus says and keeps every classification already made.
+// It decides nothing, and it no longer carries a place to record a decision.
+// Whether a capability deserves browser coverage is stated by authoring a
+// journey for it in `journeys.yaml` (see the `prd-journeys` skill) — recording
+// the same judgment here as a verdict would say it twice, and a field whose only
+// states are "agrees with the journey file" or "disagrees with it" is noise with
+// a validation step attached.
 //
 // Which headings are capabilities comes from the bundle, not from a guess:
-// `config.yaml` maps the `capability` role to a section header, and the
-// numbered headings nested under it are the capabilities. Without a bundle —
-// a legacy corpus, a missing config — it falls back to every numbered heading
-// and says which mode it ran in, because the corpus least likely to have a
-// bundle is the one most likely to have never been triaged.
+// `config.yaml` maps the `capability` role to a section header, and the numbered
+// headings nested under it are the capabilities. Without a bundle — a legacy
+// corpus, a missing config — it falls back to every numbered heading and says
+// which mode it ran in, because the corpus least likely to have a bundle is the
+// one most likely to have never been triaged.
 //
 // `<root>/changes/` is skipped — that's proposal scaffolding, not corpus, the
 // same exclusion `list-corpus.ts` makes.
 //
+// TWO OUTPUTS, ON PURPOSE. `--format json` is the run output and carries
+// everything a person wants while reviewing: the priority the PRD assigned, the
+// rules bullets a scenario is usually drafted from, and the extraction mode.
+// `--format yaml` is the committed artifact and carries only `source` and
+// `title`. Priority invites conflating importance with coverage, which the PRD
+// already answers separately; rules bullets in the file would be a lossy second
+// copy of the corpus, free to drift from it; and a line number churns a
+// committed file on every edit above it.
+//
 // Usage:
-//   npx tsx list-journeys.ts <corpus-root> [bundle-dir] [--format json|yaml] [--merge <file>]
+//   npx tsx list-capabilities.ts <corpus-root> [bundle-dir] [--format json|yaml] [--merge <file>]
 //
 // Output (data):
-//   { root, mode, capabilities: [ { source, section, title, heading_level, line,
-//                             priority, candidate_scenarios, journey, reason } ],
-//     removed: [ { source, section, title, journey } ] }
+//   { root, mode,
+//     capabilities: [ { source, title, priority, candidate_scenarios } ],
+//     removed: [ { source, title } ] }
+//
+// `source` is a composite: `marketplace.md#6.2.1`. One field, because it is one
+// identity, and it is the string a journey's `covers` list points at. It is
+// always emitted quoted — unquoted, `#` opens a YAML comment and the section
+// number is silently lost.
 //
 // Errors:
 //   missing_root   — corpus-root does not exist
@@ -51,63 +65,69 @@ const RULES_LINE = /^\*\*Rules:?\*\*:?\s*$/;
 const BULLET = /^[-*]\s+(.+?)\s*$/;
 const BOLD_BLOCK = /^\*\*[^*]+\*\*:?/;
 
-export type Classification = "journey" | "none" | "pending" | "undecided";
-
-export interface JourneyCandidate {
+export interface Capability {
+  /** `file.md#section`, e.g. `marketplace.md#6.2.1`. */
   source: string;
-  section: string;
   title: string;
-  heading_level: number;
-  line: number;
-  /** As the PRD states it, lower-cased; null where the section states none. */
+  /**
+   * As the PRD states it, lower-cased; null where the section states none.
+   *
+   * Run output only. Priority decides whether a thing gets built and when;
+   * whether a user can work around it is a different question, and carrying
+   * priority into the committed file invites answering one with the other.
+   */
   priority: string | null;
   /**
    * The PRD's own sentences about observable behavior.
    *
    * Candidates, not scenarios: a rules bullet is often a constraint
    * ("quantity cannot exceed available stock") where a journey is a path.
+   * Run output only, for the same reason — the corpus already holds them.
    */
   candidate_scenarios: string[];
-  journey: Classification;
-  /** Why `none`, or the surface whose arrival ends a `pending`. */
-  reason: string | null;
 }
 
 /** A capability a merged file still carries that the corpus no longer holds. */
-export interface RemovedCandidate {
+export interface RemovedCapability {
   source: string;
-  section: string;
   title: string;
-  journey: Classification;
 }
 
-export interface ListJourneysOptions {
+export interface ListCapabilitiesOptions {
   corpusRoot: string;
   /** The template bundle, which declares which section holds capabilities. */
   bundleDir?: string;
-  /** An existing artifact whose classifications should survive. */
+  /** A previous snapshot, so a vanished capability is reported not dropped. */
   mergeFile?: string;
 }
 
 /**
  * How capabilities were located.
  *
- * `bundle` means the `capability` role resolved and only sections under it
- * were read. `numbered` means every numbered heading was taken, which is the
- * honest fallback and also a noisier one — a reader should know which it got.
+ * `bundle` means the `capability` role resolved and only sections under it were
+ * read. `numbered` means every numbered heading was taken, which is the honest
+ * fallback and also a noisier one — a reader should know which it got.
  */
 export type ExtractionMode = "bundle" | "numbered";
 
-export interface ListJourneysResult {
+export interface ListCapabilitiesResult {
   root: string;
   mode: ExtractionMode;
-  capabilities: JourneyCandidate[];
-  removed: RemovedCandidate[];
+  capabilities: Capability[];
+  removed: RemovedCapability[];
 }
 
-const keyOf = (source: string, section: string): string => `${source}#${section}`;
+/** `marketplace.md#6.2.1` — the identity, and a journey's reference target. */
+export const sourceRef = (file: string, section: string): string => `${file}#${section}`;
 
-export function listJourneys(opts: ListJourneysOptions): ListJourneysResult {
+/** Splits a composite ref back into its parts, for sorting and reporting. */
+export function splitRef(ref: string): { file: string; section: string } {
+  const hash = ref.lastIndexOf("#");
+  if (hash === -1) return { file: ref, section: "" };
+  return { file: ref.slice(0, hash), section: ref.slice(hash + 1) };
+}
+
+export function listCapabilities(opts: ListCapabilitiesOptions): ListCapabilitiesResult {
   if (!dirExists(opts.corpusRoot)) {
     throw Object.assign(new Error(`Corpus root does not exist: ${opts.corpusRoot}`), {
       code: "missing_root",
@@ -117,42 +137,28 @@ export function listJourneys(opts: ListJourneysOptions): ListJourneysResult {
   const capabilityHeader = opts.bundleDir ? capabilityRole(opts.bundleDir) : undefined;
   const mode: ExtractionMode = capabilityHeader ? "bundle" : "numbered";
 
-  const authored = opts.mergeFile ? readAuthored(opts.mergeFile) : new Map();
-  const capabilities: JourneyCandidate[] = [];
+  const prior = opts.mergeFile ? readPrior(opts.mergeFile) : new Map();
+  const capabilities: Capability[] = [];
 
   for (const relPath of walkMarkdown(opts.corpusRoot)) {
     const content = readTextFile(join(opts.corpusRoot, relPath));
-    for (const capability of sectionsIn(content, relPath, capabilityHeader)) {
-      // Keyed on source and section rather than title: a reworded title is
-      // the same capability, and treating it as a new one would quietly
-      // discard the decision somebody made about it.
-      const prior = authored.get(keyOf(capability.source, capability.section));
-      if (prior) {
-        capability.journey = prior.journey;
-        capability.reason = prior.reason;
-      }
-      capabilities.push(capability);
-    }
+    capabilities.push(...sectionsIn(content, relPath, capabilityHeader));
   }
 
-  capabilities.sort(
-    (a, b) => a.source.localeCompare(b.source) || compareSections(a.section, b.section),
-  );
+  capabilities.sort((a, b) => {
+    const left = splitRef(a.source);
+    const right = splitRef(b.source);
+    return left.file.localeCompare(right.file) || compareSections(left.section, right.section);
+  });
 
-  // Reported rather than dropped: a section that was renumbered and one that
-  // was deleted look identical from here, and only a person can tell them
-  // apart.
-  const present = new Set(capabilities.map((c) => keyOf(c.source, c.section)));
-  const removed: RemovedCandidate[] = [];
-  for (const [key, prior] of authored) {
-    if (!present.has(key)) {
-      removed.push({
-        source: prior.source,
-        section: prior.section,
-        title: prior.title,
-        journey: prior.journey,
-      });
-    }
+  // Reported rather than dropped: a section that was renumbered and one that was
+  // deleted look identical from here, and only a person can tell them apart. It
+  // is also the one job --merge still has, now that nothing in the file is
+  // authored — without a snapshot to diff against, a deletion is invisible.
+  const present = new Set(capabilities.map((c) => c.source));
+  const removed: RemovedCapability[] = [];
+  for (const [ref, entry] of prior) {
+    if (!present.has(ref)) removed.push({ source: ref, title: entry.title });
   }
 
   return { root: opts.corpusRoot, mode, capabilities, removed };
@@ -205,16 +211,16 @@ export function compareSections(a: string, b: string): number {
 
 export function sectionsIn(
   content: string,
-  source: string,
+  file: string,
   capabilityHeader?: string,
-): JourneyCandidate[] {
+): Capability[] {
   const lines = content.split(/\r?\n/);
   const headings = extractHeadings(content);
-  const out: JourneyCandidate[] = [];
+  const out: Capability[] = [];
 
-  // The window the capability role opens: from its heading to the next
-  // heading at or above its level. Everything numbered inside it is a
-  // capability; everything outside is context, however numbered it is.
+  // The window the capability role opens: from its heading to the next heading
+  // at or above its level. Everything numbered inside it is a capability;
+  // everything outside is context, however numbered it is.
   let from = 0;
   let to = headings.length;
   if (capabilityHeader) {
@@ -236,11 +242,11 @@ export function sectionsIn(
     if (!m) continue;
 
     // Two boundaries, and conflating them was a real bug: a capability area
-    // read its children's `**Priority:**` as its own and so never looked like
-    // a grouping row.
+    // read its children's `**Priority:**` as its own and so never looked like a
+    // grouping row.
     //
-    //   ownEnd  — the next heading of ANY level. A section's own prose, which
-    //             is what the markers must be read from.
+    //   ownEnd  — the next heading of ANY level. A section's own prose, which is
+    //             what the markers must be read from.
     //   spanEnd — the next heading at or above this level. The section plus
     //             everything nested under it, which is where children live.
     const ownEnd = i + 1 < headings.length ? headings[i + 1]!.line - 1 : lines.length;
@@ -255,25 +261,20 @@ export function sectionsIn(
     const priority = priorityIn(body);
     const candidates = rulesIn(body);
 
-    // A pure grouping row — "6.1 Seller Capabilities" with capabilities
-    // nested under it — is not itself a capability. It is dropped only when
-    // it states nothing of its own, because a corpus that numbers sub-points
-    // under a real capability would otherwise lose the capability.
+    // A pure grouping row — "6.1 Seller Capabilities" with capabilities nested
+    // under it — is not itself a capability. It is dropped only when it states
+    // nothing of its own, because a corpus that numbers sub-points under a real
+    // capability would otherwise lose the capability.
     const hasNumberedChildren = headings
       .slice(i + 1)
       .some((h) => h.line <= spanEnd && h.level > heading.level && NUMBERED_HEADING.test(h.text));
     if (hasNumberedChildren && priority === null && candidates.length === 0) continue;
 
     out.push({
-      source,
-      section: m[1]!,
+      source: sourceRef(file, m[1]!),
       title: m[2]!.trim(),
-      heading_level: heading.level,
-      line: heading.line,
       priority,
       candidate_scenarios: candidates,
-      journey: "undecided",
-      reason: null,
     });
   }
   return out;
@@ -307,19 +308,21 @@ export function rulesIn(body: string[]): string[] {
   return rules;
 }
 
-interface AuthoredEntry {
+interface PriorEntry {
   source: string;
-  section: string;
   title: string;
-  journey: Classification;
-  reason: string | null;
 }
 
-const CLASSIFICATIONS: Classification[] = ["journey", "none", "pending", "undecided"];
-
-export function readAuthored(path: string): Map<string, AuthoredEntry> {
-  const authored = new Map<string, AuthoredEntry>();
-  if (!fileExists(path)) return authored;
+/**
+ * The previous snapshot, for removal detection only.
+ *
+ * Accepts the legacy `source` + `section` pair as well as the composite, so a
+ * file written before the two were joined still reports its removals instead of
+ * reporting every capability as new.
+ */
+export function readPrior(path: string): Map<string, PriorEntry> {
+  const prior = new Map<string, PriorEntry>();
+  if (!fileExists(path)) return prior;
 
   let parsed: unknown;
   try {
@@ -331,40 +334,51 @@ export function readAuthored(path: string): Map<string, AuthoredEntry> {
   }
 
   const capabilities = (parsed as { capabilities?: unknown })?.capabilities;
-  if (!Array.isArray(capabilities)) return authored;
+  if (!Array.isArray(capabilities)) return prior;
 
   for (const entry of capabilities as Record<string, unknown>[]) {
     const source = typeof entry.source === "string" ? entry.source : undefined;
+    if (!source) continue;
     const section = typeof entry.section === "string" ? entry.section : undefined;
-    if (!source || !section) continue;
-    const journey = CLASSIFICATIONS.includes(entry.journey as Classification)
-      ? (entry.journey as Classification)
-      : "undecided";
-    authored.set(keyOf(source, section), {
-      source,
-      section,
+    const ref = source.includes("#") || !section ? source : sourceRef(source, section);
+    prior.set(ref, {
+      source: ref,
       title: typeof entry.title === "string" ? entry.title : "",
-      journey,
-      reason: typeof entry.reason === "string" ? entry.reason : null,
     });
   }
-  return authored;
+  return prior;
 }
 
-export function toYaml(result: ListJourneysResult): string {
+/**
+ * The committed artifact: `source` and `title`, and nothing else.
+ *
+ * Deliberately narrower than the JSON. See the header comment for why priority,
+ * rules bullets, line numbers and the extraction mode stay on stdout.
+ */
+export function toYaml(result: ListCapabilitiesResult): string {
   const header = [
-    "# Journey candidates, extracted from the PRD corpus by list-journeys.ts.",
+    "# Capabilities, extracted from the PRD corpus by list-capabilities.ts.",
     "#",
-    "# `journey` is authored, never extracted: journey | none | pending | undecided.",
-    "# A `pending` must name, in `reason`, the surface whose arrival ends it.",
-    "# `priority` is carried from the PRD and ranks what carries NO journey —",
-    "# the declared set itself is flat.",
+    "# A snapshot, not a decision. Whether a capability needs end-to-end",
+    "# coverage is stated by authoring a journey that `covers` it in",
+    "# journeys.yaml — see the prd-journeys skill.",
     "#",
-    "# Re-run with --merge <this file> to refresh the corpus half without",
-    "# discarding a classification.",
+    "# `source` is `file.md#section` and must stay quoted: unquoted, `#` opens a",
+    "# YAML comment and the section number is lost.",
+    "#",
+    "# Re-run with --merge <this file> so a capability the corpus no longer",
+    "# holds is reported under `removed` rather than vanishing.",
     "",
   ].join("\n");
-  return header + yaml.dump(result, { lineWidth: 100, noRefs: true });
+  const body = {
+    root: result.root,
+    capabilities: result.capabilities.map((c) => ({ source: c.source, title: c.title })),
+    removed: result.removed,
+  };
+  return (
+    header +
+    yaml.dump(body, { lineWidth: 100, noRefs: true, forceQuotes: true, quotingType: '"' })
+  );
 }
 
 export interface ParsedArgs {
@@ -428,11 +442,11 @@ function main(argv: string[]): void {
   if (!args.corpusRoot) {
     failWith(
       "usage",
-      "Usage: list-journeys.ts <corpus-root> [bundle-dir] [--format json|yaml] [--merge <file>]",
+      "Usage: list-capabilities.ts <corpus-root> [bundle-dir] [--format json|yaml] [--merge <file>]",
     );
   }
   try {
-    const result = listJourneys({
+    const result = listCapabilities({
       corpusRoot: resolve(args.corpusRoot),
       bundleDir: args.bundleDir ? resolve(args.bundleDir) : undefined,
       mergeFile: args.mergeFile ? resolve(args.mergeFile) : undefined,

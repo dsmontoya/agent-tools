@@ -169,15 +169,31 @@ Read-only inspection *across* the PRD corpus — terminology drift, persona alig
 npx skills add dsmontoya/agent-tools@prd-audit
 ```
 
-#### [prd-journeys](./skills/prd-journeys)
+#### [prd-capabilities](./skills/prd-capabilities)
 
-Decides which PRD capabilities deserve end-to-end test coverage. Extracts every capability section with the priority the PRD already assigned it and the rules it states, then classifies each as carrying a journey, carrying none, or awaiting an interface — writing a `journeys.yaml` the engineering repository consumes. The classification is authored, never inferred, and re-running preserves it. Read-only over the corpus; never edits a PRD.
+Extracts every capability section of a PRD corpus into a snapshot an end-to-end suite can be checked against: one row per capability, carrying where it is written and what it is called. The run output also carries the priority the PRD assigned and the rules bullets it states, which are the sentences a journey's steps get drafted from; the committed file carries neither, because priority answers a different question and the bullets already live in the corpus. It decides nothing — whether a capability deserves browser coverage is stated by authoring a journey in `prd-journeys`. Read-only over the corpus; never edits a PRD.
 
 **Use when:**
 
-- You need to know which capabilities a browser suite must prove
-- A capability just shipped and may now owe a test
-- A capability recorded as awaiting an interface has got one
+- You need the list of capabilities the corpus actually declares
+- A PRD gained, renamed, or renumbered a section
+- `prd-journeys` reports a `covers` reference that no longer resolves
+
+**Install:**
+
+```bash
+npx skills add dsmontoya/agent-tools@prd-capabilities
+```
+
+#### [prd-journeys](./skills/prd-journeys)
+
+Decides what an end-to-end suite must prove, and writes it down as journeys — ordered paths a user walks, each naming the capabilities it exercises. End-to-end tests are expensive, so the set stays small by being made of *paths* rather than requirements: a corpus with 28 capabilities and 75 derivable assertions needs about a dozen journeys, and adding a requirement adds no browser test. Steps are prose, because a path is made of the actor's verbs and a PRD's rules bullets are assertions that cannot be sequenced; traceability lives in `covers`, at capability grain. There is no verdict field anywhere — authoring a journey *is* the verdict. Read-only over the corpus; never edits a PRD.
+
+**Use when:**
+
+- You need to know what a browser suite must prove about the product
+- A capability shipped and may now owe a path
+- You want the capabilities that no journey reaches, listed
 
 **Install:**
 
