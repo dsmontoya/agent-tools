@@ -3,6 +3,7 @@ import yaml from "js-yaml";
 import { join } from "node:path";
 import {
   listCapabilities,
+  slugify,
   sectionsIn,
   priorityIn,
   rulesIn,
@@ -30,7 +31,7 @@ const BUNDLE = [
   '      capability: "6. Product Capabilities"',
 ].join("\n");
 
-const MARKETPLACE = `# Marketplace
+const EXPENSES = `# Expenses
 
 ## 1. Context
 
@@ -40,22 +41,22 @@ Context prose that is numbered but is not a capability.
 
 ## 6. Product Capabilities
 
-### 6.1 Buyer Capabilities
+### 6.1 Employee Capabilities
 
-#### 6.1.1 Card Discovery
+#### 6.1.1 Expense Submission
 
-A buyer searches for a card.
+An employee submits an expense.
 
 **Rules:**
 
-- A search returns matching Cards
+- A submitted expense carries an amount and a category
 - A term under three characters does not search
 
 **Priority:** High
 
-#### 6.1.10 Wishlist
+#### 6.1.10 Saved Searches
 
-Saving a card for later.
+Saving a search for later.
 
 **Priority**: Low
 
@@ -74,7 +75,7 @@ Who may do what.
 
 **Rules:**
 
-- The default role is Buyer
+- The default role is Employee
 
 **Priority:** high
 `;
@@ -87,7 +88,7 @@ describe("listCapabilities", () => {
     root = makeTempRoot("capabilities-corpus-");
     bundle = makeTempRoot("capabilities-bundle-");
     writeFixtureFile(bundle, "config.yaml", BUNDLE);
-    writeFixtureFile(root, "marketplace.md", MARKETPLACE);
+    writeFixtureFile(root, "expenses.md", EXPENSES);
     writeFixtureFile(root, "accounts.md", ACCOUNTS);
   });
   afterEach(() => {
@@ -107,19 +108,20 @@ describe("listCapabilities", () => {
     expect(result.mode).toBe("bundle");
     expect(result.capabilities.map((c) => c.source)).toEqual([
       "accounts.md#6.2",
-      "marketplace.md#6.1.1",
-      "marketplace.md#6.1.10",
+      "expenses.md#6.1.1",
+      "expenses.md#6.1.10",
     ]);
   });
 
   it("identifies a capability by one composite source, not a pair", () => {
     const [, discovery] = listCapabilities({ corpusRoot: root, bundleDir: bundle }).capabilities;
     expect(discovery).toEqual({
-      source: "marketplace.md#6.1.1",
-      title: "Card Discovery",
+      id: "expense-submission",
+      source: "expenses.md#6.1.1",
+      title: "Expense Submission",
       priority: "high",
       candidate_scenarios: [
-        "A search returns matching Cards",
+        "A submitted expense carries an amount and a category",
         "A term under three characters does not search",
       ],
     });
@@ -139,7 +141,7 @@ describe("listCapabilities", () => {
     expect(result.mode).toBe("numbered");
     // Context sections are numbered too — which is exactly why the fallback is
     // noisier, and why the mode is reported.
-    expect(result.capabilities.map((c) => c.source)).toContain("marketplace.md#1.1");
+    expect(result.capabilities.map((c) => c.source)).toContain("expenses.md#1.1");
   });
 
   it("returns nothing for a file whose capability section is absent", () => {
@@ -149,14 +151,14 @@ describe("listCapabilities", () => {
   });
 
   it("skips the changes directory", () => {
-    writeFixtureFile(root, "changes/draft/intent.md", MARKETPLACE);
+    writeFixtureFile(root, "changes/draft/intent.md", EXPENSES);
     const result = listCapabilities({ corpusRoot: root, bundleDir: bundle });
     expect(result.capabilities.some((c) => c.source.startsWith("changes/"))).toBe(false);
   });
 
   it("orders sections numerically, not as strings", () => {
     const sections = listCapabilities({ corpusRoot: root, bundleDir: bundle })
-      .capabilities.filter((c) => c.source.startsWith("marketplace.md"))
+      .capabilities.filter((c) => c.source.startsWith("expenses.md"))
       .map((c) => splitRef(c.source).section);
     expect(sections).toEqual(["6.1.1", "6.1.10"]);
   });
@@ -202,7 +204,7 @@ describe("removal detection", () => {
     root = makeTempRoot("capabilities-corpus-");
     bundle = makeTempRoot("capabilities-bundle-");
     writeFixtureFile(bundle, "config.yaml", BUNDLE);
-    writeFixtureFile(root, "marketplace.md", MARKETPLACE);
+    writeFixtureFile(root, "expenses.md", EXPENSES);
   });
   afterEach(() => {
     cleanupTempRoot(root);
@@ -215,12 +217,12 @@ describe("removal detection", () => {
       root,
       "../stale.yaml",
       yaml.dump({
-        capabilities: [{ source: "marketplace.md#6.9.9", title: "Removed" }],
+        capabilities: [{ source: "expenses.md#6.9.9", title: "Removed" }],
       }),
     );
 
     const result = listCapabilities({ corpusRoot: root, bundleDir: bundle, mergeFile: prior });
-    expect(result.removed).toEqual([{ source: "marketplace.md#6.9.9", title: "Removed" }]);
+    expect(result.removed).toEqual([{ id: "", source: "expenses.md#6.9.9", title: "Removed" }]);
   });
 
   it("reads a legacy source/section pair so its removals still surface", () => {
@@ -229,12 +231,12 @@ describe("removal detection", () => {
       root,
       "../legacy.yaml",
       yaml.dump({
-        capabilities: [{ source: "marketplace.md", section: "6.9.9", title: "Removed" }],
+        capabilities: [{ source: "expenses.md", section: "6.9.9", title: "Removed" }],
       }),
     );
 
     const result = listCapabilities({ corpusRoot: root, bundleDir: bundle, mergeFile: prior });
-    expect(result.removed).toEqual([{ source: "marketplace.md#6.9.9", title: "Removed" }]);
+    expect(result.removed).toEqual([{ id: "", source: "expenses.md#6.9.9", title: "Removed" }]);
   });
 
   it("reports nothing removed when the corpus still holds everything", () => {
@@ -243,7 +245,7 @@ describe("removal detection", () => {
       root,
       "../current.yaml",
       yaml.dump({
-        capabilities: [{ source: "marketplace.md#6.1.1", title: "Card Discovery" }],
+        capabilities: [{ source: "expenses.md#6.1.1", title: "Expense Submission" }],
       }),
     );
 
@@ -268,7 +270,7 @@ describe("output", () => {
     root = makeTempRoot("capabilities-corpus-");
     bundle = makeTempRoot("capabilities-bundle-");
     writeFixtureFile(bundle, "config.yaml", BUNDLE);
-    writeFixtureFile(root, "marketplace.md", MARKETPLACE);
+    writeFixtureFile(root, "expenses.md", EXPENSES);
   });
   afterEach(() => {
     cleanupTempRoot(root);
@@ -279,7 +281,7 @@ describe("output", () => {
     const parsed = yaml.load(toYaml(listCapabilities({ corpusRoot: root, bundleDir: bundle })));
     const rows = (parsed as { capabilities: Record<string, unknown>[] }).capabilities;
     for (const row of rows) {
-      expect(Object.keys(row).sort()).toEqual(["source", "title"]);
+      expect(Object.keys(row).sort()).toEqual(["id", "source", "title"]);
     }
   });
 
@@ -296,9 +298,9 @@ describe("output", () => {
 
   it("quotes a source so its # is not read as a comment", () => {
     const emitted = toYaml(listCapabilities({ corpusRoot: root, bundleDir: bundle }));
-    expect(emitted).toContain('"marketplace.md#6.1.1"');
+    expect(emitted).toContain('"expenses.md#6.1.1"');
     expect(yaml.load(emitted)).toMatchObject({
-      capabilities: [{ source: "marketplace.md#6.1.1" }, { source: "marketplace.md#6.1.10" }],
+      capabilities: [{ source: "expenses.md#6.1.1" }, { source: "expenses.md#6.1.10" }],
     });
   });
 
@@ -321,9 +323,9 @@ describe("helpers", () => {
   });
 
   it("round-trips a composite ref", () => {
-    expect(sourceRef("marketplace.md", "6.2.1")).toBe("marketplace.md#6.2.1");
-    expect(splitRef("marketplace.md#6.2.1")).toEqual({
-      file: "marketplace.md",
+    expect(sourceRef("expenses.md", "6.2.1")).toBe("expenses.md#6.2.1");
+    expect(splitRef("expenses.md#6.2.1")).toEqual({
+      file: "expenses.md",
       section: "6.2.1",
     });
   });
@@ -339,5 +341,94 @@ describe("helpers", () => {
       format: "yaml",
     });
     expect(() => parseArgs(["node", "x", "root", "--format", "toml"])).toThrowError(/json or yaml/);
+  });
+});
+
+describe("capability ids", () => {
+  let root: string;
+  let bundle: string;
+  const run = (mergeFile?: string) =>
+    listCapabilities({ corpusRoot: root, bundleDir: bundle, mergeFile });
+  const priorFile = (name: string, capabilities: unknown[]) => {
+    writeFixtureFile(root, "../" + name, yaml.dump({ capabilities }));
+    return join(root, "..", name);
+  };
+
+  beforeEach(() => {
+    root = makeTempRoot("capabilities-ids-");
+    bundle = makeTempRoot("capabilities-ids-bundle-");
+    writeFixtureFile(bundle, "config.yaml", BUNDLE);
+    writeFixtureFile(root, "expenses.md", EXPENSES);
+  });
+  afterEach(() => {
+    cleanupTempRoot(root);
+    cleanupTempRoot(bundle);
+  });
+
+  it("slugs a title, folding diacritics rather than dropping them", () => {
+    expect(slugify("Expense Submission")).toBe("expense-submission");
+    expect(slugify("Bulk Import via CSV Upload")).toBe("bulk-import-via-csv-upload");
+    expect(slugify("Pokémon Sets")).toBe("pokemon-sets");
+    expect(slugify("6.2.1 — Discovery!")).toBe("6-2-1-discovery");
+    expect(slugify("???")).toBe("capability");
+  });
+
+  it("generates an id from the title", () => {
+    expect(run().capabilities.map((c) => c.id)).toEqual(["expense-submission", "saved-searches"]);
+  });
+
+  it("suffixes a collision so every id is unique", () => {
+    writeFixtureFile(
+      root,
+      "accounts.md",
+      "# Accounts\n\n## 6. Product Capabilities\n\n### 6.1 Expense Submission\n\nAlso submission.\n",
+    );
+    const ids = run().capabilities.map((c) => c.id);
+    expect(ids).toEqual(["expense-submission", "expense-submission-2", "saved-searches"]);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("keeps a hand-shortened id through a title rewording", () => {
+    const prior = priorFile("short.yaml", [
+      { id: "discovery", source: "expenses.md#6.1.1", title: "Something Else Entirely" },
+    ]);
+    const capability = run(prior).capabilities.find((c) => c.source === "expenses.md#6.1.1");
+    expect(capability!.id).toBe("discovery");
+  });
+
+  it("keeps an id through a renumbering, by matching on the title", () => {
+    const prior = priorFile("renumbered.yaml", [
+      { id: "discovery", source: "expenses.md#6.4.4", title: "Expense Submission" },
+    ]);
+    const result = run(prior);
+    expect(result.capabilities.find((c) => c.source === "expenses.md#6.1.1")!.id).toBe(
+      "discovery",
+    );
+    // The section moved; the capability did not, so this is not a removal.
+    expect(result.removed).toEqual([]);
+  });
+
+  it("never reuses an authored id for a different capability", () => {
+    const prior = priorFile("taken.yaml", [
+      { id: "saved-searches", source: "expenses.md#6.1.1", title: "Expense Submission" },
+    ]);
+    const byId = new Map(run(prior).capabilities.map((c) => [c.source, c.id]));
+    expect(byId.get("expenses.md#6.1.1")).toBe("saved-searches");
+    expect(byId.get("expenses.md#6.1.10")).toBe("saved-searches-2");
+  });
+
+  it("generates ids for a snapshot written before ids existed", () => {
+    const prior = priorFile("pre-ids.yaml", [
+      { source: "expenses.md#6.1.1", title: "Expense Submission" },
+    ]);
+    const result = run(prior);
+    expect(result.capabilities.map((c) => c.id)).toEqual(["expense-submission", "saved-searches"]);
+    expect(result.removed).toEqual([]);
+  });
+
+  it("emits the id first, so it reads as the row's identity", () => {
+    const rows = (yaml.load(toYaml(run())) as { capabilities: Record<string, unknown>[] })
+      .capabilities;
+    expect(Object.keys(rows[0]!)).toEqual(["id", "source", "title"]);
   });
 });
