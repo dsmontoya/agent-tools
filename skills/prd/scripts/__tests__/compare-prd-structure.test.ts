@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { comparePrdStructure } from "../compare-prd-structure.ts";
 import { makeTempRoot, cleanupTempRoot, writeFixtureFile } from "./helpers.ts";
 
@@ -390,6 +391,23 @@ describe("comparePrdStructure", () => {
       const result = comparePrdStructure({ prdPath, bundleDir });
       expect(result.findings.filter((f) => f.tier === "critical")).toEqual([]);
       expect(result.findings.filter((f) => f.tier === "warning")).toEqual([]);
+    });
+  });
+
+  describe("built-in bundle", () => {
+    const builtinDir = fileURLToPath(
+      new URL("../../references/templates/builtin/prd/v1", import.meta.url),
+    );
+
+    // The template compared against itself has every section, so any
+    // "missing" finding means a role in config.yaml names a heading the
+    // template no longer has.
+    it("maps every role and soft role to a heading in its own template", () => {
+      const result = comparePrdStructure({
+        prdPath: join(builtinDir, "prd.md"),
+        bundleDir: builtinDir,
+      });
+      expect(result.findings.filter((f) => f.code.endsWith("_missing"))).toEqual([]);
     });
   });
 });
