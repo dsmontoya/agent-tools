@@ -93,6 +93,7 @@ somebody is drafting.
 | `candidate_scenarios` | A lossy second copy of the corpus's own rules bullets, free to drift from them. Read them from the PRD. |
 | `line`, `heading_level` | A line number churns a committed file on every edit above it; nothing ever read the level. |
 | `mode` | A property of the run, not of the corpus. |
+| `root` | Resolves to an absolute path, so it names the machine that ran the extraction and differs for every contributor. The JSON keeps it. |
 
 ## `source` Is One Field
 
