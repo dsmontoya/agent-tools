@@ -28,8 +28,10 @@
 // `--format yaml` is the committed artifact and carries only `source` and
 // `title`. Priority invites conflating importance with coverage, which the PRD
 // already answers separately; rules bullets in the file would be a lossy second
-// copy of the corpus, free to drift from it; and a line number churns a
-// committed file on every edit above it.
+// copy of the corpus, free to drift from it; a line number churns a committed
+// file on every edit above it; and the corpus root resolves to an absolute path,
+// which is a property of the machine that ran the extraction rather than of the
+// corpus, and differs for every contributor.
 //
 // Usage:
 //   npx tsx list-capabilities.ts <corpus-root> [bundle-dir] [--format json|yaml] [--merge <file>]
@@ -371,7 +373,6 @@ export function toYaml(result: ListCapabilitiesResult): string {
     "",
   ].join("\n");
   const body = {
-    root: result.root,
     capabilities: result.capabilities.map((c) => ({ source: c.source, title: c.title })),
     removed: result.removed,
   };

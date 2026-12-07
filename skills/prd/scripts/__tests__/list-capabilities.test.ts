@@ -288,6 +288,12 @@ describe("output", () => {
     expect(parsed).not.toHaveProperty("mode");
   });
 
+  it("omits the corpus root, an absolute path of the machine that ran it", () => {
+    const emitted = toYaml(listCapabilities({ corpusRoot: root, bundleDir: bundle }));
+    expect(yaml.load(emitted)).not.toHaveProperty("root");
+    expect(emitted).not.toContain(root);
+  });
+
   it("quotes a source so its # is not read as a comment", () => {
     const emitted = toYaml(listCapabilities({ corpusRoot: root, bundleDir: bundle }));
     expect(emitted).toContain('"marketplace.md#6.1.1"');
