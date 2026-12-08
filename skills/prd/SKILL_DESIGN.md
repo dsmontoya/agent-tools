@@ -902,7 +902,7 @@ Granular, section-by-section. Each task is one structural decision the user can 
 - [ ] Map existing "Audience" → template section 5 Target Users
 - [ ] Map existing "Features" → template section 6 Product Capabilities
 - [ ] Insert empty section 7 Functional Requirements — marked TODO: needs engineering input
-- [ ] Omit section 9 Implementation Phases — N/A, no planned phasing
+- [ ] Omit section 9 Rollout Phases — N/A, no planned phasing
 - [ ] Reorder sections to template numbering
 - [ ] Add document metadata footer
 ```
