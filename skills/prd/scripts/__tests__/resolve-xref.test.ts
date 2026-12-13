@@ -28,6 +28,43 @@ describe("extractHeadings", () => {
     expect(headings.map((h) => h.slug)).toEqual(["title", "foo-bar", "baz"]);
     expect(headings.map((h) => h.level)).toEqual([1, 2, 3]);
   });
+
+  it("does not read lines inside a fenced code block as headings", () => {
+    const content = [
+      "## Setup",
+      "```bash",
+      "# install the CLI",
+      "## not a heading either",
+      "```",
+      "## Usage",
+    ].join("\n");
+    expect(extractHeadings(content).map((h) => [h.text, h.line])).toEqual([
+      ["Setup", 1],
+      ["Usage", 6],
+    ]);
+  });
+
+  it("closes a fence only on the same character, at least as long", () => {
+    const content = [
+      "~~~~",
+      "```",
+      "# still code",
+      "~~~",
+      "# still code",
+      "~~~~~",
+      "# Real",
+    ].join("\n");
+    expect(extractHeadings(content).map((h) => h.text)).toEqual(["Real"]);
+  });
+
+  it("treats an unclosed fence as running to end of file", () => {
+    expect(extractHeadings("# Title\n```\n# comment").map((h) => h.text)).toEqual(["Title"]);
+  });
+
+  it("does not open a fence on inline code that starts a line", () => {
+    const content = "```a``` is inline code\n# Heading";
+    expect(extractHeadings(content).map((h) => h.text)).toEqual(["Heading"]);
+  });
 });
 
 describe("extractInlineLinks", () => {

@@ -67,6 +67,22 @@ describe("extractSectionBody", () => {
     expect(result).not.toBeNull();
     expect(result!.body).toBe("bar");
   });
+
+  it("keeps a code block whole when it holds a #-comment", () => {
+    const content = [
+      "### Seed data",
+      "",
+      "```bash",
+      "# load the fixtures",
+      "make seed",
+      "```",
+      "",
+      "### Next",
+    ].join("\n");
+    const result = extractSectionBody(content, "seed-data");
+    expect(result).not.toBeNull();
+    expect(result!.body).toBe("```bash\n# load the fixtures\nmake seed\n```");
+  });
 });
 
 describe("resolveAnchor", () => {
