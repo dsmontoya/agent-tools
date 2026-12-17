@@ -197,6 +197,28 @@ describe("candidate scenarios", () => {
   });
 });
 
+describe("fenced code", () => {
+  it("does not end the capability window at a #-comment inside a code block", () => {
+    const content = [
+      "## 6. Product Capabilities",
+      "",
+      "### 6.1 Order Export",
+      "",
+      "```bash",
+      "# export last month's orders",
+      "shop export --since 2026-11-01",
+      "```",
+      "",
+      "### 6.2 Refunds",
+      "",
+      "**Priority:** High",
+    ].join("\n");
+    expect(
+      sectionsIn(content, "shop.md", "6. Product Capabilities").map((c) => c.source),
+    ).toEqual(["shop.md#6.1", "shop.md#6.2"]);
+  });
+});
+
 describe("removal detection", () => {
   let root: string;
   let bundle: string;

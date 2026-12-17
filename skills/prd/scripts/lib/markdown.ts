@@ -2,6 +2,13 @@
 
 const HEADING_LINE = /^(#{1,6})\s+(.+?)\s*$/;
 
+// A fenced code block opens with three or more backticks or tildes, indented
+// at most three spaces, and closes on a line of the same character at least as
+// long with nothing else on it (CommonMark §4.5). A backtick fence's info
+// string may not itself hold a backtick. Unclosed, it runs to end of file.
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})\s*$/;
+
 export interface Heading {
   level: number;
   text: string;
@@ -22,11 +29,26 @@ export function slugify(text: string): string {
     .replace(/-+/g, "-");
 }
 
+// Lines inside a fenced code block are code, not structure: a shell comment
+// (`# seed the database`) in a PRD's example is not a level-1 heading, and
+// reading it as one ends every section above it at that line.
 export function extractHeadings(content: string): Heading[] {
   const out: Heading[] = [];
   const lines = content.split(/\r?\n/);
+  let fence: string | null = null;
   for (let i = 0; i < lines.length; i++) {
-    const m = HEADING_LINE.exec(lines[i]!);
+    const line = lines[i]!;
+    if (fence !== null) {
+      const close = FENCE_CLOSE.exec(line);
+      if (close && close[1]![0] === fence[0] && close[1]!.length >= fence.length) fence = null;
+      continue;
+    }
+    const open = FENCE_OPEN.exec(line);
+    if (open && !(open[1]![0] === "`" && open[2]!.includes("`"))) {
+      fence = open[1]!;
+      continue;
+    }
+    const m = HEADING_LINE.exec(line);
     if (!m) continue;
     const text = m[2]!.trim();
     out.push({
