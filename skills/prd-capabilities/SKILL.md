@@ -38,17 +38,21 @@ Read-only over the corpus. It writes `capabilities.yaml`; it never edits a PRD.
 ## This Skill Records No Verdict
 
 Earlier versions carried a `journey` field per capability — `journey`, `none`,
-`pending`, `undecided`. It is gone, and not for brevity.
+`pending`, `undecided`. It is gone from **this** file, and not for brevity.
 
 A verdict here can only agree with the journey file or disagree with it.
 `journey: true` on a capability some journey covers says the same thing twice;
-`journey: false` on one a journey covers is a contradiction. A field whose every
-value is either redundant or an error is noise with a validation step attached.
+`journey: false` on one a journey covers is a contradiction. A snapshot
+regenerated from the corpus is also the wrong home for an authored answer: the
+one authored thing it carries is the `id`, and that is already as much as
+`--merge` can be asked to protect.
 
-So **authoring a journey IS the verdict**, and the absence of one is the
-absence of a verdict. What replaces the old `undecided` is a report:
-`check-journeys.ts` lists every capability no journey covers, every run. The
-question cannot go unasked, because the run always asks it.
+So the decision lives in `journeys.yaml`, as a `decisions` entry carrying
+`journey` **and the rationale behind it** — see
+[`prd-journeys`](../prd-journeys). That is not the field removed here coming
+back: the rationale is the content, the boolean beside it is checked against the
+journeys rather than trusted, and `check-journeys.ts` fails when the two
+disagree.
 
 The same reasoning removed `pending`. "No interface exists yet" is an
 engineering fact about today's build, not a product fact about the capability —
@@ -65,7 +69,9 @@ npx tsx ../prd/scripts/resolve-config.ts <repo-root>
 # 2. The run output — everything, for reading
 npx tsx ../prd/scripts/list-capabilities.ts <corpus-root> <bundle-dir>
 
-# 3. The committed artifact — source and title only
+# 3. The committed artifact — id, source and title only.
+#    --merge is NOT optional: it carries every id forward. Omit it only when
+#    writing the very first snapshot, where there is nothing to carry.
 npx tsx ../prd/scripts/list-capabilities.ts <corpus-root> <bundle-dir> \
   --format yaml --merge capabilities.yaml > capabilities.next.yaml
 ```
@@ -85,7 +91,7 @@ list.
 journey's steps get drafted from, and they belong on screen at the moment
 somebody is drafting.
 
-**YAML is the committed artifact.** `source` and `title`, nothing else:
+**YAML is the committed artifact.** `id`, `source` and `title`, nothing else:
 
 | Left out | Why |
 |---|---|
@@ -95,9 +101,35 @@ somebody is drafting.
 | `mode` | A property of the run, not of the corpus. |
 | `root` | Resolves to an absolute path, so it names the machine that ran the extraction and differs for every contributor. The JSON keeps it. |
 
+## `id` Is the Reference Target
+
+A journey's `covers` names an `id` — `expense-submission` — and not a `source`. A
+section number moves; what it describes usually does not, and every reference to
+it should not have to move with it.
+
+The id is generated from the title once and then **frozen**. `--merge` carries
+an existing id forward, matching on `source` first and `title` second, so:
+
+| What changed | What happens to the id |
+|---|---|
+| The title is reworded | Kept — matched by `source`. |
+| The section is renumbered | Kept — matched by `title`, and it is not reported as `removed`. |
+| Both at once | Generated afresh, and the old row is reported as `removed`. Indistinguishable from a deletion, so a person decides. |
+| Nothing | Kept, byte for byte. |
+
+A generated id is only ever a first guess — **shorten one by hand and it is
+preserved as written**, which is what
+`notification-preferences-and-delivery-channels` wants. Collisions take `-2`,
+`-3`, and an authored id always wins the bare spelling, because something may
+already reference it.
+
+This is why **`--merge` is no longer optional**. Without it every id is
+regenerated from scratch, which silently discards hand-shortening and dangles
+every journey that referenced one.
+
 ## `source` Is One Field
 
-`marketplace.md#6.2.1`, not a `source` plus `section` pair. It is one identity,
+`expenses.md#6.2.1`, not a `source` plus `section` pair. It is one identity,
 and it is the exact string a journey's `covers` list points at.
 
 **It must stay quoted.** Unquoted, YAML reads `#` as opening a comment and the
@@ -111,9 +143,10 @@ capability as new.
 ## Handling the Report
 
 - **`removed` entries** — the snapshot holds a capability the corpus no longer
-  does. Renumbering and deletion look identical from here, so ask which it was
-  rather than guessing. A renumbered section means a journey's `covers` ref now
-  dangles, and `check-journeys.ts` will say so.
+  does, by neither source nor title. A plain renumbering no longer lands here:
+  the id is matched by title and carried, and no journey has to move. What
+  remains is a deletion, or a renumbering *and* a rewording at once — which look
+  identical from here, so ask which it was rather than guessing.
 - **`mode: numbered`** — say so. The list includes context sections, and the
   user should know they are filtering noise rather than reading a capability
   list.

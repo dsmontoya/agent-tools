@@ -36,8 +36,8 @@ The full design rationale lives in [`SKILL_DESIGN.md`](./SKILL_DESIGN.md) — re
 | `prd-audit` | Read-only inspection *across* PRDs — terminology drift, persona alignment, capability overlap, broken cross-references. |
 | `prd-archive` | Close a fully-applied proposal. Auto-runs `prd-verify` as a pre-flight; CRITICAL findings block by default (`--abandon` to override). |
 | `prd-convert` | Bring an existing legacy PRD into template-shaped form. Produces a normal proposal — standard lifecycle applies. |
-| `prd-capabilities` | Extract the corpus's capability sections into a snapshot — one row per capability, carrying where it is written and what it is called. Decides nothing; writes `capabilities.yaml`. Read-only over the corpus. |
-| `prd-journeys` | Decide what an end-to-end suite must prove and write it as journeys — ordered paths a user walks, each covering the capabilities it exercises. Writes `journeys.yaml`. Read-only over the corpus. |
+| `prd-capabilities` | Extract the corpus's capability sections into a snapshot — one row per capability, carrying a frozen id, where it is written and what it is called. Decides nothing; writes `capabilities.yaml`. Read-only over the corpus. |
+| `prd-journeys` | Decide what an end-to-end suite must prove and write it as journeys — ordered paths a user walks, each covering the capabilities it exercises by id, plus one recorded decision and rationale per capability. Writes `journeys.yaml`. Read-only over the corpus. |
 
 ## Routing on Vague Intent
 

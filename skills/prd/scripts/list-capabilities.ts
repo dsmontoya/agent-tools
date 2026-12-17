@@ -41,7 +41,7 @@
 //     capabilities: [ { source, title, priority, candidate_scenarios } ],
 //     removed: [ { source, title } ] }
 //
-// `source` is a composite: `marketplace.md#6.2.1`. One field, because it is one
+// `source` is a composite: `expenses.md#6.2.1`. One field, because it is one
 // identity, and it is the string a journey's `covers` list points at. It is
 // always emitted quoted — unquoted, `#` opens a YAML comment and the section
 // number is silently lost.
@@ -60,7 +60,7 @@ import { dirExists, fileExists, readTextFile } from "./lib/fs.ts";
 import { loadBundleConfig } from "./lib/bundle.ts";
 import { extractHeadings } from "./lib/markdown.ts";
 
-/** A heading like `6.2.1 Card Discovery` — the number is the stable key. */
+/** A heading like `6.2.1 Expense Submission` — the number is the stable key. */
 const NUMBERED_HEADING = /^(\d+(?:\.\d+)+)\.?\s+(.+)$/;
 const PRIORITY_LINE = /^\*\*Priority:?\*\*:?\s*(.+?)\s*$/;
 const RULES_LINE = /^\*\*Rules:?\*\*:?\s*$/;
@@ -68,7 +68,19 @@ const BULLET = /^[-*]\s+(.+?)\s*$/;
 const BOLD_BLOCK = /^\*\*[^*]+\*\*:?/;
 
 export interface Capability {
-  /** `file.md#section`, e.g. `marketplace.md#6.2.1`. */
+  /**
+   * A stable, unique handle — `expense-submission`. What a journey's `covers`
+   * names, and the reason it is not `source`: a section gets renumbered, and
+   * every reference to it should not have to move.
+   *
+   * Generated from the title on first sight, then frozen — `--merge` carries
+   * an existing id forward, matching on source first and title second, so a
+   * reworded title and a renumbered section each keep it. It may be shortened
+   * by hand and will be preserved as written. This is the one authored field
+   * in the file, and why `--merge` stopped being optional.
+   */
+  id: string;
+  /** `file.md#section`, e.g. `expenses.md#6.2.1`. */
   source: string;
   title: string;
   /**
@@ -91,6 +103,8 @@ export interface Capability {
 
 /** A capability a merged file still carries that the corpus no longer holds. */
 export interface RemovedCapability {
+  /** Empty where the merged file predates ids. */
+  id: string;
   source: string;
   title: string;
 }
@@ -119,7 +133,7 @@ export interface ListCapabilitiesResult {
   removed: RemovedCapability[];
 }
 
-/** `marketplace.md#6.2.1` — the identity, and a journey's reference target. */
+/** `expenses.md#6.2.1` — the location, and half of a capability's identity. */
 export const sourceRef = (file: string, section: string): string => `${file}#${section}`;
 
 /** Splits a composite ref back into its parts, for sorting and reporting. */
@@ -127,6 +141,83 @@ export function splitRef(ref: string): { file: string; section: string } {
   const hash = ref.lastIndexOf("#");
   if (hash === -1) return { file: ref, section: "" };
   return { file: ref.slice(0, hash), section: ref.slice(hash + 1) };
+}
+
+/**
+ * A title, as an id: `Expense Submission` -> `expense-submission`.
+ *
+ * Diacritics fold rather than vanish, so `Préférences` is `preferences` and
+ * not `pr-f-rences`. Stop words are kept: dropping "and" or "via" would make
+ * the id unpredictable from the title it is generated from, and the generated
+ * form is only ever a first guess anyway.
+ */
+export function slugify(title: string): string {
+  const slug = title
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug || "capability";
+}
+
+/**
+ * Gives every capability an id, in place.
+ *
+ * Three passes, and the order is the whole design. An id already in the prior
+ * snapshot is claimed first by source, then by title — so a reword keeps the id
+ * through the source match and a renumbering keeps it through the title match.
+ * Only what neither pass claimed is generated, which is what makes a
+ * hand-shortened id survive every later run.
+ *
+ * Collisions get `-2`, `-3`, assigned in the caller's sort order so the result
+ * is deterministic. An authored id always wins the bare spelling: it is in a
+ * file somebody may already have referenced.
+ */
+export function assignIds(capabilities: Capability[], prior: Map<string, PriorEntry>): void {
+  const byTitle = new Map<string, PriorEntry[]>();
+  for (const entry of prior.values()) {
+    if (!entry.id) continue;
+    const key = entry.title.trim().toLowerCase();
+    if (!key) continue;
+    byTitle.set(key, [...(byTitle.get(key) ?? []), entry]);
+  }
+
+  const taken = new Set<string>();
+  const claimed = new Set<PriorEntry>();
+  const unresolved: Capability[] = [];
+
+  for (const capability of capabilities) {
+    const bySource = prior.get(capability.source);
+    if (bySource?.id && !claimed.has(bySource) && !taken.has(bySource.id)) {
+      capability.id = bySource.id;
+      claimed.add(bySource);
+      taken.add(bySource.id);
+    } else {
+      unresolved.push(capability);
+    }
+  }
+
+  const stillUnresolved: Capability[] = [];
+  for (const capability of unresolved) {
+    const candidates = byTitle.get(capability.title.trim().toLowerCase()) ?? [];
+    const match = candidates.find((e) => !claimed.has(e) && !taken.has(e.id!));
+    if (match) {
+      capability.id = match.id!;
+      claimed.add(match);
+      taken.add(match.id!);
+    } else {
+      stillUnresolved.push(capability);
+    }
+  }
+
+  for (const capability of stillUnresolved) {
+    const base = slugify(capability.title);
+    let id = base;
+    for (let n = 2; taken.has(id); n += 1) id = `${base}-${n}`;
+    capability.id = id;
+    taken.add(id);
+  }
 }
 
 export function listCapabilities(opts: ListCapabilitiesOptions): ListCapabilitiesResult {
@@ -153,14 +244,20 @@ export function listCapabilities(opts: ListCapabilitiesOptions): ListCapabilitie
     return left.file.localeCompare(right.file) || compareSections(left.section, right.section);
   });
 
+  assignIds(capabilities, prior);
+
   // Reported rather than dropped: a section that was renumbered and one that was
-  // deleted look identical from here, and only a person can tell them apart. It
-  // is also the one job --merge still has, now that nothing in the file is
-  // authored — without a snapshot to diff against, a deletion is invisible.
+  // deleted look identical from here, and only a person can tell them apart.
+  // --merge has two jobs now — this one, and carrying each authored id forward.
   const present = new Set(capabilities.map((c) => c.source));
+  const presentIds = new Set(capabilities.map((c) => c.id));
   const removed: RemovedCapability[] = [];
   for (const [ref, entry] of prior) {
-    if (!present.has(ref)) removed.push({ source: ref, title: entry.title });
+    // An id that survived a renumbering is not a removal, however much its
+    // source moved: assignIds already matched it to a section that is present.
+    if (present.has(ref)) continue;
+    if (entry.id && presentIds.has(entry.id)) continue;
+    removed.push({ id: entry.id ?? "", source: ref, title: entry.title });
   }
 
   return { root: opts.corpusRoot, mode, capabilities, removed };
@@ -263,7 +360,7 @@ export function sectionsIn(
     const priority = priorityIn(body);
     const candidates = rulesIn(body);
 
-    // A pure grouping row — "6.1 Seller Capabilities" with capabilities nested
+    // A pure grouping row — "6.1 Employee Capabilities" with capabilities nested
     // under it — is not itself a capability. It is dropped only when it states
     // nothing of its own, because a corpus that numbers sub-points under a real
     // capability would otherwise lose the capability.
@@ -273,6 +370,7 @@ export function sectionsIn(
     if (hasNumberedChildren && priority === null && candidates.length === 0) continue;
 
     out.push({
+      id: "",
       source: sourceRef(file, m[1]!),
       title: m[2]!.trim(),
       priority,
@@ -311,6 +409,8 @@ export function rulesIn(body: string[]): string[] {
 }
 
 interface PriorEntry {
+  /** Absent in a snapshot written before ids existed. */
+  id?: string;
   source: string;
   title: string;
 }
@@ -344,6 +444,7 @@ export function readPrior(path: string): Map<string, PriorEntry> {
     const section = typeof entry.section === "string" ? entry.section : undefined;
     const ref = source.includes("#") || !section ? source : sourceRef(source, section);
     prior.set(ref, {
+      id: typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : undefined,
       source: ref,
       title: typeof entry.title === "string" ? entry.title : "",
     });
@@ -352,7 +453,7 @@ export function readPrior(path: string): Map<string, PriorEntry> {
 }
 
 /**
- * The committed artifact: `source` and `title`, and nothing else.
+ * The committed artifact: `id`, `source` and `title`, and nothing else.
  *
  * Deliberately narrower than the JSON. See the header comment for why priority,
  * rules bullets, line numbers and the extraction mode stay on stdout.
@@ -365,15 +466,25 @@ export function toYaml(result: ListCapabilitiesResult): string {
     "# coverage is stated by authoring a journey that `covers` it in",
     "# journeys.yaml — see the prd-journeys skill.",
     "#",
+    "# `id` is what a journey's `covers` names. It is generated from the title",
+    "# once and then frozen, so a reworded title or a renumbered section keeps it.",
+    "# Shorten one by hand if you like — it is preserved as written. Changing one",
+    "# breaks every journey that names it, which check-journeys.ts reports.",
+    "#",
     "# `source` is `file.md#section` and must stay quoted: unquoted, `#` opens a",
     "# YAML comment and the section number is lost.",
     "#",
-    "# Re-run with --merge <this file> so a capability the corpus no longer",
-    "# holds is reported under `removed` rather than vanishing.",
+    "# ALWAYS re-run with --merge <this file>. It carries the ids forward and",
+    "# reports a capability the corpus no longer holds under `removed` rather",
+    "# than dropping it. Without it, every id is regenerated from scratch.",
     "",
   ].join("\n");
   const body = {
-    capabilities: result.capabilities.map((c) => ({ source: c.source, title: c.title })),
+    capabilities: result.capabilities.map((c) => ({
+      id: c.id,
+      source: c.source,
+      title: c.title,
+    })),
     removed: result.removed,
   };
   return (
