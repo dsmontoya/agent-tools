@@ -37,6 +37,7 @@ Template bundles carry their own versions (e.g., `builtin/prd@1`); entries note 
 - PRD template (`builtin/prd@1`): §12.1 Glossary line had a stray trailing `]` with no matching opener.
 - PRD template (`builtin/prd@1`): §10.4 External Risks was missing its example block while §10.1–§10.3 each had one. Added five product-language example external risks (vendor deprecations, regulatory changes, competitor moves, partner delays, geopolitical access).
 - PRD template (`builtin/prd@1`): flattened the Table of Contents so depth is uniform. Removed the §1 and §3 subsection entries (no other top-level section listed its subsections, so they were the outliers). TOC is now top-level only.
+- PRD template (`builtin/prd@1`): `config.yaml` still mapped the `phases` soft role to `9. Implementation Phases` after §9 was renamed to "Rollout Phases". `compare-prd-structure.ts` therefore warned `soft_section_missing` on every PRD written from the template, and never reported an N/A or TODO §9. The role now points at `9. Rollout Phases`.
 
 ### Notes
 

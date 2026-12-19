@@ -36,7 +36,7 @@ artifacts:
     soft_roles:
       constraints: "8. Non-Functional Requirements"
       risks: "10. Risk Assessment and Mitigation"
-      phases: "9. Implementation Phases"
+      phases: "9. Rollout Phases"
 
   glossary:
     template: glossary.md
