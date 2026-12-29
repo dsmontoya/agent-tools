@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Deterministic scripts for the PRD skill family. Invoked by action skills as primitives; LLM orchestrates, scripts do the mechanical work.",
   "engines": {
-    "node": ">=20.19.0"
+    "node": ">=22.18.0"
   },
   "scripts": {
     "test": "vitest run",
@@ -17,6 +17,7 @@
   "devDependencies": {
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^22.10.0",
+    "@vitest/coverage-v8": "^2.1.9",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"
