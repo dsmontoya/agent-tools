@@ -1,0 +1,31 @@
+version: 2
+updates:
+  # npm manifests under any skill's scripts/ directory.
+  # `directories` supports globbing, so a new skill following the
+  # skills/<name>/scripts/ convention is picked up without editing this file.
+  - package-ecosystem: "npm"
+    directories:
+      - "/skills/*/scripts"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    groups:
+      # vitest and its coverage provider pin each other by peer dependency;
+      # bumped separately, one lands a PR whose `npm ci` cannot resolve.
+      vitest:
+        patterns:
+          - "vitest"
+          - "@vitest/*"
+      dev-dependencies:
+        dependency-type: "development"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # Keeps the actions in .github/workflows up to date.
+  # GitHub Actions requires the literal "/" — Dependabot searches
+  # .github/workflows itself rather than taking the path.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
